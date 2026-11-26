@@ -46,7 +46,8 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
-    # <name>.lucas.tools app
+    # Every <name>.lucas.tools app. A wildcard only matches one label, and
+    # domains outside lucas.tools need their own listener below.
     - name: lucas-tools-https
       protocol: HTTPS
       port: 443
@@ -88,6 +89,17 @@ spec:
         mode: Terminate
         certificateRefs:
           - name: ecobux-api-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: joythief-api-https
+      protocol: HTTPS
+      port: 443
+      hostname: api.joythief.me
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: joythief-api-tls
       allowedRoutes:
         namespaces:
           from: All
