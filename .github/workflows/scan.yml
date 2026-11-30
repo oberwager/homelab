@@ -1,0 +1,111 @@
+name: Scan
+
+# Nightly: scans every image running in the cluster for fixable HIGH/CRITICAL
+# CVEs. Build-time scans only see an image once; this catches CVEs published
+# after an image shipped, and the third-party images Renovate only bumps.
+# Opens (or updates) one issue while anything is found, and closes it once clean.
+on:
+  schedule:
+    - cron: "47 7 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+      packages: read
+    # Same environment as drift.yml: it holds the cluster token and is restricted to main.
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/cluster
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_OAUTH_AUDIENCE }}
+          k8s-url: ${{ secrets.K8S_URL }}
+          k8s-token: ${{ secrets.INFRA_K8S_SA_TOKEN }}
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+          cache: true
+
+      - name: Scan running images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Credentials for ghcr.io only; TRIVY_USERNAME/PASSWORD would send them to every registry.
+          trivy registry login ghcr.io --username "${{ github.actor }}" --password-stdin <<<"$GH_TOKEN"
+
+          kubectl get pods -A -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{range .spec.initContainers[*]}{.image}{"\n"}{end}{end}' \
+            | sort -u > images.txt
+          echo "Scanning $(wc -l < images.txt) images"
+
+          : > found.md
+          : > failed.md
+          while read -r img; do
+            if ! trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+                --format json --output result.json "$img" 2> err.txt; then
+              echo "- \`$img\`: $(grep -v '^\s*$' err.txt | tail -1 | cut -c1-200)" >> failed.md
+              continue
+            fi
+            jq -r --arg img "$img" '
+              [.Results[]?.Vulnerabilities[]?] | unique_by(.VulnerabilityID) | select(length > 0)
+              | "### `\($img)`\n\n| Severity | CVE | Package | Installed | Fixed in |\n|---|---|---|---|---|\n"
+                + (sort_by(.Severity) | map("| \(.Severity) | \(.VulnerabilityID) | \(.PkgName) | \(.InstalledVersion) | \(.FixedVersion) |") | join("\n"))
+                + "\n"' result.json >> found.md
+          done < images.txt
+
+      - name: Open, update or close the vulnerability issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          existing=$(gh issue list --label vulnerabilities --state open --json number --jq '.[0].number // empty')
+
+          if [ ! -s found.md ] && [ ! -s failed.md ]; then
+            [ -n "$existing" ] && gh issue close "$existing" --comment "No fixable HIGH/CRITICAL CVEs in running images ($RUN_URL)."
+            exit 0
+          fi
+
+          # The hash marks an identical report so an unchanged one is not re-posted nightly.
+          hash=$(cat found.md failed.md | sha256sum | cut -c1-16)
+          {
+            echo "<!-- scan:$hash -->"
+            echo "Fixable HIGH/CRITICAL CVEs in images running in the cluster ($RUN_URL)."
+            echo
+            cat found.md
+            if [ -s failed.md ]; then
+              echo
+              echo "These images couldn't be scanned (a private ghcr.io package needs this repo granted read access in its package settings):"
+              echo
+              cat failed.md
+            fi
+          } > body.md
+
+          # Issue bodies max out at 65536 characters.
+          if [ "$(wc -c < body.md)" -gt 60000 ]; then
+            head -c 60000 body.md > body.tmp && mv body.tmp body.md
+            printf '\n\n(truncated, full report in %s)\n' "$RUN_URL" >> body.md
+          fi
+
+          if [ -n "$existing" ]; then
+            seen=$(gh issue view "$existing" --json body,comments --jq '[.body, (.comments[].body)] | join("\n")')
+            if grep -qF "scan:$hash" <<<"$seen"; then
+              echo "The same report is already in #$existing."
+              exit 0
+            fi
+            gh issue comment "$existing" --body-file body.md
+          else
+            gh label create vulnerabilities --color D93F0B --description "CVEs in running images" 2>/dev/null || true
+            gh issue create --title "Vulnerabilities in running images" --label vulnerabilities --body-file body.md
+          fi
