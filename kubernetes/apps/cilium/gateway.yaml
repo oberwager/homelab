@@ -59,17 +59,6 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
-    - name: d2-argus-https
-      protocol: HTTPS
-      port: 443
-      hostname: d2.argus.lucas.tools
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - name: d2-argus-tls
-      allowedRoutes:
-        namespaces:
-          from: All
     - name: trivio-me-https
       protocol: HTTPS
       port: 443
