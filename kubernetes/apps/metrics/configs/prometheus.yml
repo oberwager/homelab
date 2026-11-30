@@ -107,6 +107,27 @@ scrape_configs:
   #   prometheus.io/scrape: "true"
   #   prometheus.io/port: "9090"
   #   prometheus.io/path: "/metrics"
+  # ---- CloudNativePG instances ----
+  # Every CNPG Postgres pod serves metrics on its "metrics" port (9187),
+  # including the barman-cloud plugin's backup timestamps. The Clusters are
+  # defined in the app repos, so discover them by CNPG's own labels here
+  # instead of relying on prometheus.io annotations being set on each one.
+  - job_name: cnpg
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_cnpg_io_podRole, __meta_kubernetes_pod_container_port_name]
+        action: keep
+        regex: instance;metrics
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster]
+        target_label: cluster
+      - source_labels: [__meta_kubernetes_pod_label_cnpg_io_instanceRole]
+        target_label: role
+
   - job_name: kubernetes-pods
     kubernetes_sd_configs:
       - role: pod

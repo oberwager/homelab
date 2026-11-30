@@ -140,6 +140,62 @@ groups:
         annotations:
           summary: "Certificate {{ $labels.name }} in {{ $labels.exported_namespace }} is not ready"
 
+  # CNPG backups run as Backup CRs (not CronJobs) inside the barman-cloud
+  # sidecar, so a broken sidecar leaves the pod Ready and nothing else fires.
+  # Metrics come from the "cnpg" scrape job; only the primary archives.
+  - name: postgres
+    rules:
+      # Daily schedule: 26h leaves room for a slow run. A cluster that has
+      # never completed a backup reports 0, which also trips this.
+      - alert: PostgresBackupStale
+        expr: |
+          time() - barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{role="primary"} > 26 * 3600
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Postgres {{ $labels.namespace }}/{{ $labels.cluster }} has no successful backup in over 26h"
+
+      - alert: PostgresBackupFailed
+        expr: |
+          barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp{role="primary"}
+            > barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{role="primary"}
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Postgres {{ $labels.namespace }}/{{ $labels.cluster }} latest backup failed (kubectl get backups -n {{ $labels.namespace }})"
+
+      # Without archived WAL there is no point-in-time recovery past the last
+      # base backup, and pg_wal grows until the volume fills.
+      - alert: PostgresWALArchivingFailing
+        expr: |
+          cnpg_pg_stat_archiver_last_failed_time{role="primary"}
+            > cnpg_pg_stat_archiver_last_archived_time{role="primary"}
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Postgres {{ $labels.namespace }}/{{ $labels.cluster }} WAL archiving is failing"
+
+      - alert: PostgresWALArchiveBacklog
+        expr: cnpg_collector_pg_wal_archive_status{value="ready", role="primary"} > 10
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Postgres {{ $labels.namespace }}/{{ $labels.cluster }} has {{ $value }} WAL segments waiting to be archived"
+
+      # The rules above stay silent if the metrics disappear, which is how
+      # 20 days of failed backups went unnoticed.
+      - alert: PostgresMetricsMissing
+        expr: absent(up{job="cnpg"} == 1)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No CloudNativePG instance is being scraped; backup alerts are blind"
+
   - name: monitoring
     rules:
       - alert: PrometheusTargetDown
