@@ -81,17 +81,6 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
-    - name: joythief-api-https
-      protocol: HTTPS
-      port: 443
-      hostname: api.joythief.me
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - name: joythief-api-tls
-      allowedRoutes:
-        namespaces:
-          from: All
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
