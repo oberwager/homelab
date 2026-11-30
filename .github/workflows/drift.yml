@@ -48,6 +48,9 @@ jobs:
             exit "$code"
           fi
 
+      - name: List objects no repo manages
+        run: .github/scripts/unmanaged.sh rendered.yaml > unmanaged.txt
+
       - name: Open, update or close the drift issue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -55,18 +58,28 @@ jobs:
         run: |
           existing=$(gh issue list --label drift --state open --json number --jq '.[0].number // empty')
 
-          if [ ! -s diff.txt ]; then
+          if [ ! -s diff.txt ] && [ ! -s unmanaged.txt ]; then
             [ -n "$existing" ] && gh issue close "$existing" --comment "Cluster matches main again ($RUN_URL)."
             exit 0
           fi
 
           # The hash marks identical drift so an unchanged diff is not re-posted nightly.
-          hash=$(sha256sum diff.txt | cut -c1-16)
+          hash=$(cat diff.txt unmanaged.txt | sha256sum | cut -c1-16)
           {
             echo "<!-- drift:$hash -->"
             echo "The cluster differs from \`main\` ($RUN_URL)."
             echo
-            .github/scripts/diff-body.sh diff.txt /dev/null 1
+            if [ -s diff.txt ]; then
+              .github/scripts/diff-body.sh diff.txt /dev/null 1
+            fi
+            if [ -s unmanaged.txt ]; then
+              echo
+              echo "These objects were created with kubectl or helm but aren't in any manifest here, so nothing updates or removes them. Delete them, add them to the repo, or list them in \`.github/unmanaged-ignore\`:"
+              echo
+              echo '```'
+              cat unmanaged.txt
+              echo '```'
+            fi
           } > body.md
 
           if [ -n "$existing" ]; then

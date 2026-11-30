@@ -1,0 +1,29 @@
+# Objects the unmanaged check (.github/scripts/unmanaged.sh) should not report.
+# One glob per line, matched against <Kind>/<namespace>/<name> (namespace is
+# empty for cluster-scoped objects). `*` also matches `/`.
+
+# App repos deploy into their own namespaces from their own pipelines.
+*/betting-market/*
+*/cloudflare-ddns/*
+*/d2-live/*
+*/ecobux-api/*
+*/neu-course-checker/*
+*/photobooth-api/*
+*/profile-stats/*
+*/trivio/*
+Namespace//betting-market
+Namespace//cloudflare-ddns
+Namespace//d2-live
+Namespace//ecobux-api
+Namespace//neu-course-checker
+Namespace//photobooth-api
+Namespace//profile-stats
+Namespace//trivio
+PersistentVolume//photobooth-*
+
+# Created by `just secrets-bootstrap`; can't live in the repo.
+Secret/external-secrets/op-access-token
+Secret/external-secrets/op-credentials
+
+# StatefulSet volume claims (kuma's data).
+PersistentVolumeClaim/kuma/kuma-data-kuma-0

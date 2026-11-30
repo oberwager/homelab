@@ -5,3 +5,4 @@ resources:
   - 00-namespace.yaml
   - 1password-connect.yaml
   - cluster-secret-store.yaml
+  - ghcr-pat.yaml

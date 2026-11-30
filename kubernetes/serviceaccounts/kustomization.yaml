@@ -3,3 +3,4 @@ kind: Kustomization
 resources:
   - gha-deploy.yaml
   - gha-infra.yaml
+  - prometheus-kubelet.yaml

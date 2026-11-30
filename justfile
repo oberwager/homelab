@@ -121,6 +121,15 @@ k8s-diff:
     {{render}} | KUBECTL_EXTERNAL_DIFF=$PWD/.github/scripts/kdiff \
       kubectl diff -f - --server-side --force-conflicts
 
+# objects in the cluster that kubectl/helm created but no manifest in this repo
+# describes (apply never deletes, so removed files leave their objects behind).
+# Same check as the nightly drift job. Ignore list: .github/unmanaged-ignore
+[group('kubernetes')]
+[doc('list cluster objects no repo manages (leftovers from removed manifests)')]
+k8s-unmanaged:
+    {{render}} > /tmp/k8s-rendered.yaml
+    .github/scripts/unmanaged.sh /tmp/k8s-rendered.yaml
+
 # apply the full manifest tree, same as CI's deploy.yml.
 [confirm("Did you review `just k8s-diff` output first? (y/N)")]
 [group('kubernetes')]
