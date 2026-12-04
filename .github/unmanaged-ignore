@@ -11,6 +11,7 @@
 */photobooth-api/*
 */profile-stats/*
 */trivio/*
+*/joythief-api/*
 Namespace//betting-market
 Namespace//cloudflare-ddns
 Namespace//d2-live
@@ -19,6 +20,7 @@ Namespace//neu-course-checker
 Namespace//photobooth-api
 Namespace//profile-stats
 Namespace//trivio
+Namespace//joythief-api
 PersistentVolume//photobooth-*
 
 # Created by `just secrets-bootstrap`; can't live in the repo.
