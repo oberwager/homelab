@@ -1,10 +1,7 @@
 name: Scan
 
-# Nightly: scans every image running in the cluster for fixable HIGH/CRITICAL
-# CVEs. Build-time scans only see an image once; this catches CVEs published
-# after an image shipped, and the third-party images Renovate only bumps.
-# Findings go to code scanning (Security tab, write access only). A public issue
-# carries only a count and a link while anything is found, and closes once clean.
+# Nightly scan of every running image for fixable HIGH/CRITICAL CVEs. This repo and its
+# logs are public, so findings go only to code scanning; the issue gets a count and a link.
 on:
   schedule:
     - cron: "47 7 * * *"
@@ -24,7 +21,6 @@ jobs:
       issues: write
       packages: read
       security-events: write
-    # Same environment as drift.yml: it holds the cluster token and is restricted to main.
     environment: production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,22 +41,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Credentials for ghcr.io only; TRIVY_USERNAME/PASSWORD would send them to every registry.
+          # Not TRIVY_USERNAME/PASSWORD: those are sent to every registry.
           trivy registry login ghcr.io --username "${{ github.actor }}" --password-stdin <<<"$GH_TOKEN"
 
           kubectl get pods -A -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{range .spec.initContainers[*]}{.image}{"\n"}{end}{end}' \
             | sort -u > images.txt
-          echo "Scanning $(wc -l < images.txt) images"
 
-          # Findings never go to the log, the job summary or the issue: this repo and its
-          # Actions logs are public. They go to code scanning, which only people with write
-          # access can see.
-          #
-          # One alert per image, not per CVE: the fix is almost always "bump the image", and
-          # per-CVE alerts ran to ~1,600 (every Go stdlib CVE repeats in every Go binary). The
-          # alert sits at the image name minus its tag, so it carries over a bump that doesn't
-          # fix everything and closes once the image is clean. Its rule is the worst severity.
-          : > results.jsonl
+          : > findings.jsonl
           : > failed.md
           while read -r img; do
             if ! trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
@@ -68,42 +55,50 @@ jobs:
               echo "- \`$img\`: $(grep -v '^\s*$' err.txt | tail -1 | cut -c1-200)" >> failed.md
               continue
             fi
+            # One alert per image, keyed without the tag so it survives a bump that doesn't fix everything.
             name=$(sed -E 's/@sha256:.*//; s/:[^/]*$//' <<<"$img")
             jq -c --arg img "$img" --arg name "$name" '
               [.Results[]?.Vulnerabilities[]?] | unique_by([.VulnerabilityID, .PkgName, .InstalledVersion])
               | select(length > 0)
-              | {
-                  ruleId: (if any(.Severity == "CRITICAL") then "fixable-critical" else "fixable-high" end),
-                  level: "error",
-                  message: {text: (
-                    "\(unique_by(.VulnerabilityID) | length) fixable HIGH/CRITICAL CVEs in \($img)\n\n"
-                    + (group_by([.PkgName, .InstalledVersion]) | map(
-                        "\(.[0].PkgName) \(.[0].InstalledVersion)\n"
-                        + (sort_by(.Severity, .VulnerabilityID)
-                           | map("  \(.VulnerabilityID) \(.Severity), fixed in \(.FixedVersion)") | join("\n"))
-                      ) | join("\n\n")))},
-                  locations: [{physicalLocation: {artifactLocation: {uri: $name}, region: {startLine: 1}}}]
-                }' result.json >> results.jsonl
+              | (group_by(.PkgName) | map({
+                  pkg: .[0].PkgName,
+                  installed: (map(.InstalledVersion) | unique | join(", ")),
+                  fixed: (map(.FixedVersion) | unique | join(" / ")),
+                  cves: (map("\(.VulnerabilityID) (\(.Severity))") | unique | join(", "))
+                })) as $pkgs
+              | {name: $name, image: $img, pkgs: $pkgs,
+                 critical: any(.Severity == "CRITICAL"),
+                 count: (unique_by(.VulnerabilityID) | length)}
+            ' result.json >> findings.jsonl
           done < images.txt
-          jq -r '.locations[0].physicalLocation.artifactLocation.uri' results.jsonl | sort -u > vulnerable.txt
+
+          jq -r .name findings.jsonl | sort -u > vulnerable.txt
 
           jq -s '{
             version: "2.1.0",
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
             runs: [{
-              tool: {driver: {name: "Trivy", informationUri: "https://trivy.dev", rules: [
-                {id: "fixable-critical", name: "FixableCriticalCVEs",
-                 shortDescription: {text: "Running image has fixable CRITICAL CVEs"},
-                 properties: {"security-severity": "9.5", tags: ["security", "vulnerability"]}},
-                {id: "fixable-high", name: "FixableHighCVEs",
-                 shortDescription: {text: "Running image has fixable HIGH CVEs"},
-                 properties: {"security-severity": "8.0", tags: ["security", "vulnerability"]}}
-              ]}},
-              results: .,
+              tool: {driver: {name: "Trivy", informationUri: "https://trivy.dev", rules: map({
+                id: .name,
+                shortDescription: {text: "\(.name): \(.count) fixable \(if .critical then "CRITICAL" else "HIGH" end) CVEs"},
+                help: {
+                  text: (.pkgs | map("\(.pkg) \(.installed) -> \(.fixed): \(.cves)") | join("\n")),
+                  markdown: ("`\(.image)`\n\n| Package | Installed | Fixed in | CVEs |\n|---|---|---|---|\n"
+                    + (.pkgs | map("| \(.pkg) | \(.installed) | \(.fixed) | \(.cves) |") | join("\n")))
+                },
+                properties: {"security-severity": (if .critical then "9.5" else "8.0" end), tags: ["security", "vulnerability"]}
+              })}},
+              results: to_entries | map({
+                ruleId: .value.name,
+                ruleIndex: .key,
+                level: "error",
+                message: {text: (.value.pkgs | map("\(.pkg) -> \(.fixed)") | join(", "))},
+                locations: [{physicalLocation: {artifactLocation: {uri: .value.name}, region: {startLine: 1}}}]
+              }),
               automationDetails: {id: "trivy-cluster/"}
             }]
-          }' results.jsonl > trivy.sarif
-          echo "$(wc -l < vulnerable.txt | tr -d ' ') images with findings"
+          }' findings.jsonl > trivy.sarif
+          echo "$(wc -l < images.txt | tr -d ' ') images scanned, $(wc -l < vulnerable.txt | tr -d ' ') with findings"
 
       - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
@@ -123,8 +118,7 @@ jobs:
             exit 0
           fi
 
-          # The issue is public, so it says how many images, never which ones. The hash covers
-          # the image names, so a newly vulnerable image still gets a comment.
+          # Hashes the image names without printing them, so a newly vulnerable image still re-notifies.
           hash=$(cat vulnerable.txt failed.md | sha256sum | cut -c1-16)
           {
             echo "<!-- scan:$hash -->"
@@ -133,7 +127,7 @@ jobs:
             fi
             if [ -s failed.md ]; then
               echo
-              echo "These images couldn't be scanned (a private ghcr.io package needs this repo granted read access in its package settings):"
+              echo "Couldn't scan these images (grant this repo read access in each package's settings):"
               echo
               cat failed.md
             fi
@@ -141,10 +135,7 @@ jobs:
 
           if [ -n "$existing" ]; then
             seen=$(gh issue view "$existing" --json body,comments --jq '[.body, (.comments[].body)] | join("\n")')
-            if grep -qF "scan:$hash" <<<"$seen"; then
-              echo "The same report is already in #$existing."
-              exit 0
-            fi
+            grep -qF "scan:$hash" <<<"$seen" && exit 0
             gh issue comment "$existing" --body-file body.md
           else
             gh label create vulnerabilities --color D93F0B --description "CVEs in running images" 2>/dev/null || true
