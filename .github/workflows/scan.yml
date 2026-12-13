@@ -3,7 +3,8 @@ name: Scan
 # Nightly: scans every image running in the cluster for fixable HIGH/CRITICAL
 # CVEs. Build-time scans only see an image once; this catches CVEs published
 # after an image shipped, and the third-party images Renovate only bumps.
-# Opens (or updates) one issue while anything is found, and closes it once clean.
+# Findings go to code scanning (Security tab, write access only). A public issue
+# carries only a count and a link while anything is found, and closes once clean.
 on:
   schedule:
     - cron: "47 7 * * *"
@@ -22,6 +23,7 @@ jobs:
       id-token: write
       issues: write
       packages: read
+      security-events: write
     # Same environment as drift.yml: it holds the cluster token and is restricted to main.
     environment: production
     steps:
@@ -50,40 +52,79 @@ jobs:
             | sort -u > images.txt
           echo "Scanning $(wc -l < images.txt) images"
 
-          : > found.md
+          # Findings never go to the log, the job summary or the issue: this repo and its
+          # Actions logs are public. They go to code scanning, which only people with write
+          # access can see.
+          mkdir -p sarif
+          : > vulnerable.txt
           : > failed.md
+          i=0
           while read -r img; do
+            i=$((i + 1))
             if ! trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
-                --format json --output result.json "$img" 2> err.txt; then
+                --format sarif --output "sarif/$i.json" "$img" 2> err.txt; then
               echo "- \`$img\`: $(grep -v '^\s*$' err.txt | tail -1 | cut -c1-200)" >> failed.md
+              rm -f "sarif/$i.json"
               continue
             fi
-            jq -r --arg img "$img" '
-              [.Results[]?.Vulnerabilities[]?] | unique_by(.VulnerabilityID) | select(length > 0)
-              | "### `\($img)`\n\n| Severity | CVE | Package | Installed | Fixed in |\n|---|---|---|---|---|\n"
-                + (sort_by(.Severity) | map("| \(.Severity) | \(.VulnerabilityID) | \(.PkgName) | \(.InstalledVersion) | \(.FixedVersion) |") | join("\n"))
-                + "\n"' result.json >> found.md
+            # Trivy locates OS packages at the image name and language packages at their path
+            # inside the image ("manager", "usr/bin/app"), which collides across images. Prefix
+            # every location with the image name minus its tag, so an alert carries over a tag
+            # bump and closes once the CVE is actually gone.
+            name=$(sed -E 's/@sha256:.*//; s/:[^/]*$//' <<<"$img")
+            jq --arg name "$name" '
+              .runs[0].results |= map(
+                del(.ruleIndex)
+                | .locations |= map(.physicalLocation.artifactLocation.uri |= (
+                    . as $u | if ($name | endswith($u)) then $name else "\($name)/\($u)" end)))
+            ' "sarif/$i.json" > sarif/tmp.json && mv sarif/tmp.json "sarif/$i.json"
+            if [ "$(jq '.runs[0].results | length' "sarif/$i.json")" -gt 0 ]; then
+              echo "$name" >> vulnerable.txt
+            fi
           done < images.txt
+
+          # One run under one category, so alerts for images that left the cluster close too.
+          # The empty run keeps the upload valid (and closes every alert) when nothing was scanned.
+          jq -n '{runs: [{tool: {driver: {name: "Trivy", rules: []}}, results: []}]}' > sarif/empty.json
+          jq -s '{
+            version: "2.1.0",
+            "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+            runs: [{
+              tool: {driver: ((map(.runs[0].tool.driver) | max_by(.rules | length))
+                              + {rules: ([.[].runs[0].tool.driver.rules[]] | unique_by(.id))})},
+              results: [.[].runs[0].results[]],
+              automationDetails: {id: "trivy-cluster/"}
+            }]
+          }' sarif/*.json > trivy.sarif
+          sort -u -o vulnerable.txt vulnerable.txt
+          echo "$(jq '.runs[0].results | length' trivy.sarif) findings"
+
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy.sarif
+          category: trivy-cluster
 
       - name: Open, update or close the vulnerability issue
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ALERTS_URL: ${{ github.server_url }}/${{ github.repository }}/security/code-scanning?query=is%3Aopen+tool%3ATrivy
         run: |
           existing=$(gh issue list --label vulnerabilities --state open --json number --jq '.[0].number // empty')
 
-          if [ ! -s found.md ] && [ ! -s failed.md ]; then
+          if [ ! -s vulnerable.txt ] && [ ! -s failed.md ]; then
             [ -n "$existing" ] && gh issue close "$existing" --comment "No fixable HIGH/CRITICAL CVEs in running images ($RUN_URL)."
             exit 0
           fi
 
-          # The hash marks an identical report so an unchanged one is not re-posted nightly.
-          hash=$(cat found.md failed.md | sha256sum | cut -c1-16)
+          # The issue is public, so it says how many images, never which ones. The hash covers
+          # the image names, so a newly vulnerable image still gets a comment.
+          hash=$(cat vulnerable.txt failed.md | sha256sum | cut -c1-16)
           {
             echo "<!-- scan:$hash -->"
-            echo "Fixable HIGH/CRITICAL CVEs in images running in the cluster ($RUN_URL)."
-            echo
-            cat found.md
+            if [ -s vulnerable.txt ]; then
+              echo "$(wc -l < vulnerable.txt | tr -d ' ') running images have fixable HIGH/CRITICAL CVEs: $ALERTS_URL"
+            fi
             if [ -s failed.md ]; then
               echo
               echo "These images couldn't be scanned (a private ghcr.io package needs this repo granted read access in its package settings):"
@@ -91,12 +132,6 @@ jobs:
               cat failed.md
             fi
           } > body.md
-
-          # Issue bodies max out at 65536 characters.
-          if [ "$(wc -c < body.md)" -gt 60000 ]; then
-            head -c 60000 body.md > body.tmp && mv body.tmp body.md
-            printf '\n\n(truncated, full report in %s)\n' "$RUN_URL" >> body.md
-          fi
 
           if [ -n "$existing" ]; then
             seen=$(gh issue view "$existing" --json body,comments --jq '[.body, (.comments[].body)] | join("\n")')
