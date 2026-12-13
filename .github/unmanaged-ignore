@@ -4,7 +4,6 @@
 
 # App repos deploy into their own namespaces from their own pipelines.
 */betting-market/*
-*/cloudflare-ddns/*
 */d2-live/*
 */ecobux-api/*
 */neu-course-checker/*
@@ -13,7 +12,6 @@
 */trivio/*
 */joythief-api/*
 Namespace//betting-market
-Namespace//cloudflare-ddns
 Namespace//d2-live
 Namespace//ecobux-api
 Namespace//neu-course-checker

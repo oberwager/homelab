@@ -32,10 +32,6 @@ spec:
               protocol: ANY
     # The gateway's Envoy, not its Service's pods.
     - toEntities: [ingress]
-    # For in-cluster clients the gateway also checks the client's egress policy
-    # against the backend, and answers 403 "Access denied" if it isn't allowed.
-    # Every app pod is a potential backend. Each backend's own ingress policy
-    # still applies, and sees these connections as coming from `ingress`.
     - toEndpoints:
         - matchExpressions:
             - key: k8s:io.kubernetes.pod.namespace
