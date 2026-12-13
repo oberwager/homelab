@@ -1,0 +1,19 @@
+credentials-file: /etc/cloudflared/creds/credentials.json
+metrics: 0.0.0.0:2000
+no-autoupdate: true
+
+originRequest:
+  # The gateway picks its listener certificate by SNI.
+  matchSNItoHost: true
+
+# Keep in sync with the HTTPS listeners in kubernetes/apps/cilium/gateway.yaml.
+ingress:
+  - hostname: "*.lucas.tools"
+    service: https://cilium-gateway-external.kube-system.svc.cluster.local:443
+  - hostname: trivio.me
+    service: https://cilium-gateway-external.kube-system.svc.cluster.local:443
+  - hostname: api.ecobux.org
+    service: https://cilium-gateway-external.kube-system.svc.cluster.local:443
+  - hostname: api.joythief.me
+    service: https://cilium-gateway-external.kube-system.svc.cluster.local:443
+  - service: http_status:404

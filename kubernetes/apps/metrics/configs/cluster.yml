@@ -196,6 +196,17 @@ groups:
         annotations:
           summary: "No CloudNativePG instance is being scraped; backup alerts are blind"
 
+  - name: tunnel
+    rules:
+      - alert: CloudflareTunnelDown
+        expr: sum(cloudflared_tunnel_ha_connections) < 1 or absent(cloudflared_tunnel_ha_connections)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Cloudflare Tunnel has no edge connections"
+          description: "No cloudflared connector is connected to Cloudflare. Every public hostname is unreachable."
+
   - name: monitoring
     rules:
       - alert: PrometheusTargetDown

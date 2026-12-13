@@ -6,7 +6,7 @@ Secrets live in 1Password, and the External Secrets Operator copies them into th
 |            |                                                                                                                                                     |
 | ---        | ---                                                                                                                                                 |
 | OS         | Talos, no SSH. [talhelper](https://github.com/budimanjojo/talhelper) renders the machine configs.                                                   |
-| Ingress    | Cilium Gateway API, with a floating VIP announced over L2 (not tied to one node's IP). cert-manager issues Let's Encrypt certs.                     |
+| Ingress    | Public traffic arrives through a Cloudflare Tunnel (`cloudflared`), so no ports are open to the internet. It ends at a Cilium Gateway API gateway whose VIP is announced over L2 for the LAN and Tailscale. cert-manager issues Let's Encrypt certs. |
 | Secrets    | External Secrets Operator reads 1Password Connect. A kustomize component patches the store onto every `ExternalSecret`.                             |
 | Network    | Tailscale subnet router and exit node. CI reaches the API server through it.                                                                        |
 | Data       | CloudNative-PG for Postgres, `local-path` storage with a Retain policy. No backup of the node itself since reprovisioning is faster than restoring. |
@@ -49,7 +49,10 @@ You need `talosctl`, `talhelper`, `op` (signed in to the `homelab-k8s` vault), `
 # 2. Generate the Talos secrets into 1Password (first cluster only -- never rerun this against an existing one)
 just talos-secrets-bootstrap
 
-# 3. Configure the nodes, bootstrap etcd, set up the secrets backend, apply everything
+# 3. Create the Cloudflare Tunnel and store its credentials in 1Password (first cluster only)
+just tunnel-bootstrap
+
+# 4. Configure the nodes, bootstrap etcd, set up the secrets backend, apply everything
 just bootstrap
 ```
 
@@ -66,6 +69,7 @@ Everything lives in the `homelab-k8s` vault.
 | `talos`                       | one section per secret               | Written by `scripts/talos-secrets-to-1password.sh`, read by `op run --env-file .env.tpl`.                                                                                                                                                                                             |
 | `cloudflare-api-token-secret` | `api-token`                          | The cert-manager DNS-01 solver for `letsencrypt-prod` (ACME email `tls@lucas.tools`). Needs a Cloudflare API token with DNS edit rights on the zone.                                                                                                                                  |
 | `ghcr-pat`                    | `token`                              | A ClusterExternalSecret copies it as a `kubernetes.io/dockerconfigjson` pull secret into every namespace labelled `ghcr-pat=true`. The template writes the field into the registry auth value as is, so store base64 of `<github-user>:<PAT>`. The PAT needs read access to packages. |
+| `cloudflared-tunnel`          | `credentials`, `tunnel_id`           | Written by `just tunnel-bootstrap`. The tunnel's credentials file and ID, read by the cloudflared ExternalSecret. Whoever holds the credentials can run a connector and receive this tunnel's traffic. |
 | `grafana-admin`               | `password`                           | Grafana admin password.                                                                                                                                                                                                                                                               |
 | `tailscale-auth`              | `TS_AUTHKEY`                         | The subnet router joins the tailnet with it. State then persists in the `tailscale-state` Secret.                                                                                                                                                                                     |
 | `postgres-backup-r2`          | `ACCESS_KEY_ID`, `ACCESS_SECRET_KEY` | Cloudflare R2 credentials for the `backup-postgres` bucket. The ExternalSecrets of the three Postgres clusters read it, and each cluster backs up under its own prefix.                                                                                                               |

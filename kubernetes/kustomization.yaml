@@ -4,6 +4,7 @@ resources:
   - serviceaccounts/
   - apps/cilium/
   - apps/cert-manager/
+  - apps/cloudflared/
   - apps/external-secrets/
   - apps/metrics/
   - apps/kuma/

@@ -46,6 +46,43 @@ ci-setup:
     printf '%s' '{"required_status_checks":{"strict":false,"contexts":["manifests","gitleaks"]},"enforce_admins":false,"required_pull_request_reviews":{"required_approving_review_count":0},"restrictions":null,"allow_force_pushes":false,"allow_deletions":false}' \
       | gh api -X PUT "repos/$repo/branches/main/protection" --input -
 
+# first-time only: create the Cloudflare Tunnel and store its credentials in 1Password.
+[confirm("Create a new Cloudflare Tunnel and store its credentials in 1Password? (y/N)")]
+[group('setup')]
+[doc('create the Cloudflare Tunnel and store its credentials in 1Password')]
+tunnel-bootstrap name="argus":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    umask 077
+    vault=homelab-k8s
+    if op item get cloudflared-tunnel --vault "$vault" >/dev/null 2>&1; then
+      echo "1Password item cloudflared-tunnel already exists; delete it first to make a new tunnel" >&2
+      exit 1
+    fi
+    tmp=$(mktemp -d)
+    # The login cert controls every tunnel on the account; don't leave one behind.
+    cert="$HOME/.cloudflared/cert.pem"
+    created_cert=false
+    if [[ ! -f "$cert" ]]; then created_cert=true; fi
+    cleanup() { rm -rf "$tmp"; if $created_cert; then rm -f "$cert"; fi; }
+    trap cleanup EXIT
+    if $created_cert; then cloudflared tunnel login; fi
+
+    cloudflared tunnel --origincert "$cert" create --credentials-file "$tmp/creds.json" "{{name}}"
+    id=$(jq -r .TunnelID "$tmp/creds.json")
+
+    jq -n --rawfile creds "$tmp/creds.json" --arg id "$id" '{
+      fields: [
+        {id: "credentials", label: "credentials", type: "CONCEALED", value: $creds},
+        {id: "tunnel_id",   label: "tunnel_id",   type: "CONCEALED", value: $id}
+      ]
+    }' > "$tmp/item.json"
+    op item create --vault "$vault" --category "Secure Note" --title cloudflared-tunnel \
+      --template "$tmp/item.json" >/dev/null
+
+    echo "tunnel {{name}} created ($id) and stored in 1Password as cloudflared-tunnel"
+    echo "DNS records for the cutover: proxied CNAME -> $id.cfargotunnel.com"
+
 # first-time only: push machine configs to freshly booted (maintenance mode) nodes,
 # bootstrap etcd on the first control plane node, and fetch the kubeconfig.
 [confirm("Bootstrap brand new nodes? Only for first-time setup. Check talconfig.yaml's node list. (y/N)")]
