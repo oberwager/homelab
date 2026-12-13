@@ -55,49 +55,55 @@ jobs:
           # Findings never go to the log, the job summary or the issue: this repo and its
           # Actions logs are public. They go to code scanning, which only people with write
           # access can see.
-          mkdir -p sarif
-          : > vulnerable.txt
+          #
+          # One alert per image, not per CVE: the fix is almost always "bump the image", and
+          # per-CVE alerts ran to ~1,600 (every Go stdlib CVE repeats in every Go binary). The
+          # alert sits at the image name minus its tag, so it carries over a bump that doesn't
+          # fix everything and closes once the image is clean. Its rule is the worst severity.
+          : > results.jsonl
           : > failed.md
-          i=0
           while read -r img; do
-            i=$((i + 1))
             if ! trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
-                --format sarif --output "sarif/$i.json" "$img" 2> err.txt; then
+                --format json --output result.json "$img" 2> err.txt; then
               echo "- \`$img\`: $(grep -v '^\s*$' err.txt | tail -1 | cut -c1-200)" >> failed.md
-              rm -f "sarif/$i.json"
               continue
             fi
-            # Trivy locates OS packages at the image name and language packages at their path
-            # inside the image ("manager", "usr/bin/app"), which collides across images. Prefix
-            # every location with the image name minus its tag, so an alert carries over a tag
-            # bump and closes once the CVE is actually gone.
             name=$(sed -E 's/@sha256:.*//; s/:[^/]*$//' <<<"$img")
-            jq --arg name "$name" '
-              .runs[0].results |= map(
-                del(.ruleIndex)
-                | .locations |= map(.physicalLocation.artifactLocation.uri |= (
-                    . as $u | if ($name | endswith($u)) then $name else "\($name)/\($u)" end)))
-            ' "sarif/$i.json" > sarif/tmp.json && mv sarif/tmp.json "sarif/$i.json"
-            if [ "$(jq '.runs[0].results | length' "sarif/$i.json")" -gt 0 ]; then
-              echo "$name" >> vulnerable.txt
-            fi
+            jq -c --arg img "$img" --arg name "$name" '
+              [.Results[]?.Vulnerabilities[]?] | unique_by([.VulnerabilityID, .PkgName, .InstalledVersion])
+              | select(length > 0)
+              | {
+                  ruleId: (if any(.Severity == "CRITICAL") then "fixable-critical" else "fixable-high" end),
+                  level: "error",
+                  message: {text: (
+                    "\(unique_by(.VulnerabilityID) | length) fixable HIGH/CRITICAL CVEs in \($img)\n\n"
+                    + (group_by([.PkgName, .InstalledVersion]) | map(
+                        "\(.[0].PkgName) \(.[0].InstalledVersion)\n"
+                        + (sort_by(.Severity, .VulnerabilityID)
+                           | map("  \(.VulnerabilityID) \(.Severity), fixed in \(.FixedVersion)") | join("\n"))
+                      ) | join("\n\n")))},
+                  locations: [{physicalLocation: {artifactLocation: {uri: $name}, region: {startLine: 1}}}]
+                }' result.json >> results.jsonl
           done < images.txt
+          jq -r '.locations[0].physicalLocation.artifactLocation.uri' results.jsonl | sort -u > vulnerable.txt
 
-          # One run under one category, so alerts for images that left the cluster close too.
-          # The empty run keeps the upload valid (and closes every alert) when nothing was scanned.
-          jq -n '{runs: [{tool: {driver: {name: "Trivy", rules: []}}, results: []}]}' > sarif/empty.json
           jq -s '{
             version: "2.1.0",
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
             runs: [{
-              tool: {driver: ((map(.runs[0].tool.driver) | max_by(.rules | length))
-                              + {rules: ([.[].runs[0].tool.driver.rules[]] | unique_by(.id))})},
-              results: [.[].runs[0].results[]],
+              tool: {driver: {name: "Trivy", informationUri: "https://trivy.dev", rules: [
+                {id: "fixable-critical", name: "FixableCriticalCVEs",
+                 shortDescription: {text: "Running image has fixable CRITICAL CVEs"},
+                 properties: {"security-severity": "9.5", tags: ["security", "vulnerability"]}},
+                {id: "fixable-high", name: "FixableHighCVEs",
+                 shortDescription: {text: "Running image has fixable HIGH CVEs"},
+                 properties: {"security-severity": "8.0", tags: ["security", "vulnerability"]}}
+              ]}},
+              results: .,
               automationDetails: {id: "trivy-cluster/"}
             }]
-          }' sarif/*.json > trivy.sarif
-          sort -u -o vulnerable.txt vulnerable.txt
-          echo "$(jq '.runs[0].results | length' trivy.sarif) findings"
+          }' results.jsonl > trivy.sarif
+          echo "$(wc -l < vulnerable.txt | tr -d ' ') images with findings"
 
       - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
