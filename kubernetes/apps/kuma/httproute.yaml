@@ -12,6 +12,7 @@ spec:
   rules:
     - matches:
         - path: { type: Exact, value: / }
+        - path: { type: Exact, value: /api/entry-page }
         - path: { type: PathPrefix, value: /status/ }
         - path: { type: PathPrefix, value: /api/status-page/ }
         - path: { type: PathPrefix, value: /api/badge/ }
