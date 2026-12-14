@@ -8,6 +8,10 @@ originRequest:
 
 # Keep in sync with the HTTPS listeners in kubernetes/apps/cilium/gateway.yaml.
 ingress:
+  - hostname: grafana.lucas.tools
+    service: http_status:404
+  - hostname: kuma.lucas.tools
+    service: http_status:404
   - hostname: "*.lucas.tools"
     service: https://cilium-gateway-external.kube-system.svc.cluster.local:443
   - hostname: trivio.me
