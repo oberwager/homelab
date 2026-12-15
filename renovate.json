@@ -5,11 +5,12 @@
     "helpers:pinGitHubActionDigests"
   ],
   "schedule": [
-    "before 6am on monday"
+    "* 0-11 * * 1"
   ],
   "timezone": "America/New_York",
   "prCreation": "not-pending",
   "prConcurrentLimit": 5,
+  "prHourlyLimit": 0,
   "kubernetes": {
     "managerFilePatterns": [
       "/^kubernetes/.+\\.ya?ml$/"
@@ -68,7 +69,7 @@
   ],
   "packageRules": [
     {
-      "description": "Minor, patch and digest bumps of GitHub Actions merge themselves once validate passes. Kubernetes images wait for review until the upgrade test in docs/ci-upgrade-test.md exists",
+      "description": "Minor, patch, digest and pin bumps of GitHub Actions merge themselves once validate passes, at any time rather than in the weekly window. pinDigest is what helpers:pinGitHubActionDigests produces. Kubernetes images wait for review until the upgrade test in docs/ci-upgrade-test.md exists",
       "matchManagers": [
         "github-actions"
       ],
@@ -76,9 +77,13 @@
         "minor",
         "patch",
         "digest",
-        "pin"
+        "pin",
+        "pinDigest"
       ],
-      "automerge": true
+      "automerge": true,
+      "schedule": [
+        "at any time"
+      ]
     },
     {
       "description": "Operators ship CRD changes, Cilium is the CNI (a bad upgrade takes down all pod networking), Talos and Kubernetes need a manual upgrade step, and Tailscale is the pod CI deploys through: review every one",
