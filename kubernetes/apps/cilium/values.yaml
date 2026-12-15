@@ -28,3 +28,5 @@ hubble:
       method: cronJob # helm-generated certs would change every render
 prometheus:
   enabled: true
+# Default endpoint-create limit 429s most pods after a single-node reboot
+apiRateLimit: "endpoint-create=rate-limit:10/s,rate-burst:20,parallel-requests:20,max-wait-duration:30s"
