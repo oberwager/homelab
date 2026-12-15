@@ -10,6 +10,14 @@ name: Deploy
 on:
   push:
     branches: [ main ]
+    # Only changes that can alter what gets applied. CI-only and Renovate config
+    # merges (most automerges) skip the deploy; the nightly drift run still
+    # catches anything that changes in the cluster outside a deploy.
+    paths:
+      - kubernetes/**
+      - .github/workflows/deploy.yml
+      - .github/workflows/validate.yml
+      - .github/actions/cluster/**
   workflow_dispatch:
 
 concurrency:
